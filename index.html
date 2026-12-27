@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#8fd6f3">
+  <title>Mr Patton's Daily Review</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app" class="app" data-panel="graphemes">
+    <aside class="brand-rail" aria-label="Daily Review">
+      <div class="brand-mark">
+        <div class="brand-icon" aria-hidden="true">✎</div>
+        <div class="brand-title">Mr Patton's<br>Daily Review</div>
+      </div>
+
+      <div class="character-stage" aria-hidden="true">
+        <img id="characterImage" class="character-image" alt="">
+        <div id="characterFallback" class="character-fallback">🐶</div>
+      </div>
+    </aside>
+
+    <main class="review-area">
+      <nav class="tabs" aria-label="Review sections">
+        <button class="tab tab-graphemes active" data-panel-target="graphemes" type="button">Graphemes</button>
+        <button class="tab tab-words" data-panel-target="words" type="button">Words</button>
+        <button class="tab tab-sentences" data-panel-target="sentences" type="button">Sentences</button>
+      </nav>
+
+      <section id="reviewPanel" class="review-panel" aria-live="polite">
+        <button id="settingsButton" class="icon-button settings-button" type="button" aria-label="Open settings">
+          <img alt="" aria-hidden="true">
+          <span class="fallback-icon" aria-hidden="true">⚙</span>
+        </button>
+
+        <div id="panelContent" class="panel-content"></div>
+
+        <div class="navigation">
+          <button id="backButton" class="nav-button" type="button" aria-label="Previous item">
+            <img alt="" aria-hidden="true">
+            <span class="fallback-icon" aria-hidden="true">←</span>
+          </button>
+
+          <div id="itemStatus" class="item-status" aria-live="polite"></div>
+
+          <button id="nextButton" class="nav-button" type="button" aria-label="Next item">
+            <img alt="" aria-hidden="true">
+            <span class="fallback-icon" aria-hidden="true">→</span>
+          </button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="settingsModal" class="modal-backdrop" hidden>
+    <section class="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <header class="settings-header">
+        <div>
+          <div class="settings-kicker">Daily Review</div>
+          <h2 id="settingsTitle">Settings</h2>
+        </div>
+        <button id="closeSettingsButton" class="close-button" type="button" aria-label="Close settings">×</button>
+      </header>
+
+      <div id="settingsBody" class="settings-body"></div>
+
+      <footer class="settings-footer">
+        <button id="resetSettingsButton" class="secondary-button" type="button">Reset this panel</button>
+        <button id="saveSettingsButton" class="primary-button" type="button">Save &amp; continue</button>
+      </footer>
+    </section>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <template id="speakerButtonTemplate">
+    <button class="speaker-button icon-button" type="button" aria-label="Play sound">
+      <img alt="" aria-hidden="true">
+      <span class="fallback-icon" aria-hidden="true">🔊</span>
+    </button>
+  </template>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
