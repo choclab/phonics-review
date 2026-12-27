@@ -26,6 +26,21 @@
     characterLastKey: "mrPattonDailyReview.character.last.v2"
   };
 
+  const $ = id => document.getElementById(id);
+  const failed = new Map();
+  const memory = new Map();
+  const storage = {
+    getItem(key) {
+      if (memory.has(key)) return memory.get(key);
+      try { return window.localStorage.getItem(key); } catch { return null; }
+    },
+    setItem(key, value) {
+      memory.set(key, value);
+      try { window.localStorage.setItem(key, value); }
+      catch { showToast("Storage unavailable. Changes last until you reload."); }
+    }
+  };
+
   const state = {
     data: {
       graphemes: [],
@@ -47,7 +62,7 @@
     wordReveal: [],
     labelReveal: [],
     wordImageHidden: false,
-    sentenceHidden: false,
+    visibleWords: 0,
     activeAudio: null,
     toastTimer: null,
     resizeTimer: null
@@ -111,7 +126,6 @@
 
       this.position += 1;
       const item = this.sequence[this.position];
-      this.history = this.history.slice(0, this.historyPosition + 1);
       this.history.push(item);
       this.historyPosition = this.history.length - 1;
       return item;
@@ -129,7 +143,7 @@
 
     get status() {
       if (!this.sequence.length) return "";
-      return `${Math.max(1, this.position + 1)} of ${this.sequence.length}`;
+      return `${(this.historyPosition % this.sequence.length) + 1} of ${this.sequence.length}`;
     }
   }
 
@@ -142,20 +156,28 @@
     renderLoading();
 
     try {
-      const [graphemesRaw, wordsRaw, sentencesRaw] = await Promise.all([
-        fetchJson(CONFIG.data.graphemes),
-        fetchJson(CONFIG.data.words),
-        fetchJson(CONFIG.data.sentences)
-      ]);
-
-      state.data.graphemes = Array.isArray(graphemesRaw) ? graphemesRaw : [];
-      state.data.words = normalizeWords(wordsRaw);
-      state.data.sentences = Array.isArray(sentencesRaw) ? sentencesRaw : [];
+      await Promise.all(Object.entries(CONFIG.data).map(async ([panel, url]) => {
+        try {
+          const raw = await fetchJson(url);
+          const rows = panel === "words" ? normalizeWords(raw) : raw;
+          if (!Array.isArray(rows) || !rows.length || rows.some(row =>
+            !row || typeof row !== "object" || !Number.isFinite(Number(row.level ?? row.Level)) ||
+            (panel === "words" && (!row.Word || !Array.isArray(row.Graphemes) ||
+              !row.Graphemes.length || row.Graphemes.some(g => !g?.Grapheme))) ||
+            (panel === "sentences" && typeof row.Sentence !== "string") ||
+            (panel === "graphemes" && !row.grapheme))) {
+            throw new Error("Check the records in " + url);
+          }
+          state.data[panel] = rows;
+        } catch (error) {
+          failed.set(panel, error);
+        }
+      }));
 
       state.settings = loadSettings();
       ensureSettingsAreValid();
       rebuildAllDecks();
-      showNext("graphemes");
+      switchPanel(state.currentPanel);
     } catch (error) {
       console.error(error);
       renderLoadError(error);
@@ -163,6 +185,7 @@
   }
 
   function wireEvents() {
+    wireTools();
     el.tabs.forEach(tab => {
       tab.addEventListener("click", () => switchPanel(tab.dataset.panelTarget));
     });
@@ -182,21 +205,36 @@
     document.addEventListener("keydown", event => {
       if (!el.settingsModal.hidden) {
         if (event.key === "Escape") closeSettings();
+        if (event.key === "Tab") {
+          const first = el.closeSettingsButton;
+          const last = el.saveSettingsButton;
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+          }
+        }
         return;
       }
 
+      if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      if (event.key.toLowerCase() === "r" && !event.repeat) $("step").click();
+      if (event.key.toLowerCase() === "a" && !event.repeat) $("all").click();
       if (event.key === "ArrowRight") {
         event.preventDefault();
         showNext(state.currentPanel);
       } else if (event.key === "ArrowLeft") {
         event.preventDefault();
-        showBack(state.currentPanel);
+        el.backButton.click();
       }
     });
 
     window.addEventListener("resize", () => {
       clearTimeout(state.resizeTimer);
       state.resizeTimer = setTimeout(() => {
+        if (state.currentPanel === "sentences") fitSentence();
         if (state.currentPanel === "words") {
           sizeWordBoxes();
           drawSplitDigraphs();
@@ -206,7 +244,7 @@
   }
 
   async function fetchJson(url) {
-    const response = await fetch(url, { cache: "no-store" });
+    const response = await fetch(url, { cache: "no-cache" });
     if (!response.ok) {
       throw new Error(`Could not load ${url} (${response.status})`);
     }
@@ -240,7 +278,7 @@
       offset = 3;
     }
 
-    const text = new TextDecoder(encoding).decode(bytes.slice(offset));
+    const text = new TextDecoder(encoding).decode(bytes.subarray(offset));
     return JSON.parse(text.replace(/^\uFEFF/, ""));
   }
 
@@ -281,13 +319,11 @@
     // Pick a fresh character for each page load (a new review session), while
     // avoiding the character used on the previous load when possible.
     const total = CONFIG.characterCandidates.length;
-    const previous = Number(localStorage.getItem(CONFIG.characterLastKey));
+    const previous = Number(storage.getItem(CONFIG.characterLastKey) ?? -1);
 
     let index = Math.floor(Math.random() * total);
     if (total > 1 && Number.isInteger(previous) && previous >= 0 && previous < total) {
-      while (index === previous) {
-        index = Math.floor(Math.random() * total);
-      }
+      if (index === previous) index = (index + 1 + Math.floor(Math.random() * (total - 1))) % total;
     }
 
     const tryCharacterAt = attempts => {
@@ -305,7 +341,7 @@
           el.characterImage.src = src;
           el.characterImage.hidden = false;
           el.characterFallback.hidden = true;
-          localStorage.setItem(CONFIG.characterLastKey, String(candidateIndex));
+          storage.setItem(CONFIG.characterLastKey, String(candidateIndex));
         },
         () => tryCharacterAt(attempts + 1)
       );
@@ -376,7 +412,7 @@
     const defaults = defaultSettings();
 
     try {
-      const saved = JSON.parse(localStorage.getItem(CONFIG.storageKey) || "null");
+      const saved = JSON.parse(storage.getItem(CONFIG.storageKey) || "null");
       if (!saved) return defaults;
 
       return {
@@ -399,7 +435,12 @@
   }
 
   function persistSettings() {
-    localStorage.setItem(CONFIG.storageKey, JSON.stringify(state.settings));
+    const saved = {...state.settings};
+    if (failed.size) {
+      const previous = loadSettings();
+      failed.forEach((error, panel) => { saved[panel] = previous[panel]; });
+    }
+    storage.setItem(CONFIG.storageKey, JSON.stringify(saved));
   }
 
   function ensureSettingsAreValid() {
@@ -475,16 +516,13 @@
   }
 
   function wordCountRange() {
-    const counts = state.data.words.map(item => Number(item.GraphemeCount)).filter(Number.isFinite);
+    const counts = state.data.words.map(item => item.Graphemes.length).filter(Number.isFinite);
     if (!counts.length) return { min: 1, max: 8 };
     return { min: Math.min(...counts), max: Math.max(...counts) };
   }
 
   function rebuildAllDecks() {
-    state.decks.graphemes = new ReviewDeck(makeGraphemeSequence);
-    state.decks.words = new ReviewDeck(makeWordSequence);
-    state.decks.sentences = new ReviewDeck(makeSentenceSequence);
-    Object.values(state.decks).forEach(deck => deck.reset());
+    Object.keys(CONFIG.data).forEach(rebuildDeck);
   }
 
   function rebuildDeck(panel) {
@@ -494,14 +532,18 @@
       sentences: makeSentenceSequence
     }[panel];
 
-    state.decks[panel] = new ReviewDeck(maker);
+    state.decks[panel] = new ReviewDeck(() => {
+      const items = maker();
+      const limit = state.settings[panel].limit;
+      return limit ? items.slice(0, limit) : items;
+    });
     state.decks[panel].reset();
     state.current[panel] = null;
   }
 
   function makeGraphemeSequence() {
     const selected = new Set(state.settings.graphemes.levels.map(Number));
-    const filtered = state.data.graphemes.filter(item => selected.has(Number(item.level)));
+    const filtered = state.data.graphemes.filter(item => selected.has(Number(item.level)) && matches([item.grapheme], state.settings.graphemes));
 
     // Group by sound URL, then shuffle the sound groups. Every spelling
     // representation of the selected sound is therefore shown consecutively.
@@ -523,8 +565,9 @@
 
     return shuffle(
       state.data.words.filter(item => {
-        const count = Number(item.GraphemeCount);
-        return selected.has(Number(item.Level)) && count >= min && count <= max;
+        const count = item.Graphemes.length;
+        return selected.has(Number(item.Level)) && count >= min && count <= max &&
+          matches(item.Graphemes.map(g => g.Grapheme), state.settings.words);
       })
     );
   }
@@ -575,9 +618,16 @@
     el.tabs.forEach(tab => {
       const active = tab.dataset.panelTarget === panel;
       tab.classList.toggle("active", active);
-      tab.setAttribute("aria-selected", String(active));
+      tab.setAttribute("aria-pressed", String(active));
     });
 
+    if (!state.settings) return;
+    el.settingsButton.disabled = failed.has(panel);
+    if (failed.has(panel)) {
+      updateNavState();
+      renderLoadError(failed.get(panel));
+      return;
+    }
     if (!state.current[panel]) {
       showNext(panel);
     } else {
@@ -587,8 +637,8 @@
 
   function showNext(panel) {
     const deck = state.decks[panel];
-    if (!deck) return;
-
+    if (!deck || failed.has(panel)) return;
+    if (atEnd()) deck.reset();
     const item = deck.next();
     state.current[panel] = item;
     resetPerItemState(panel, item);
@@ -615,13 +665,14 @@
     }
 
     if (panel === "sentences") {
-      state.sentenceHidden = false;
+      state.visibleWords = Infinity;
     }
   }
 
   function renderPanel(panel, item) {
     stopAudio();
     el.content.innerHTML = "";
+    el.content.scrollTop = 0;
     el.content.classList.remove("entering");
     void el.content.offsetWidth;
     el.content.classList.add("entering");
@@ -651,6 +702,8 @@
 
     if (splitMatch) {
       symbol.classList.add("split");
+      symbol.setAttribute("role", "img");
+      symbol.setAttribute("aria-label", splitMatch[1] + " split e");
       const first = document.createElement("span");
       first.textContent = splitMatch[1];
       const gap = document.createElement("span");
@@ -719,10 +772,8 @@
       imageFallback.hidden = concealed || !imageFailed;
       imageToggle.textContent = concealed ? "Show image" : "Hide image";
       imageToggle.setAttribute("aria-pressed", String(concealed));
-      imageToggle.setAttribute(
-        "aria-label",
-        concealed ? "Show the word picture" : "Hide the word picture"
-      );
+      imageButton.setAttribute("aria-label", (concealed ? "Picture hidden. " :
+        imageFailed ? "Picture unavailable. " : "") + "Play whole word");
       imageButton.classList.toggle("image-concealed", concealed);
     };
 
@@ -771,10 +822,14 @@
     overlay.setAttribute("aria-hidden", "true");
     shell.append(overlay);
 
-    view.append(imageColumn, shell);
+    const track = document.createElement("div");
+    track.className = "box-track";
+    track.append(shell);
+    view.append(imageColumn, track);
     el.content.append(view);
 
     requestAnimationFrame(() => {
+      if (!shell.isConnected) return;
       sizeWordBoxes();
       applySplitReserveClasses();
       drawSplitDigraphs();
@@ -801,17 +856,25 @@
     const back = document.createElement("span");
     back.className = "box-face box-face-back";
     back.textContent = displayGrapheme(grapheme.Grapheme);
+    back.style.fontSize = "calc((var(--box-size) - 10px) * " +
+      Math.min(.54, 1.05 / back.textContent.length) + ")";
 
     flipper.append(front, back);
     box.append(flipper);
 
+    function syncBox() {
+      const shown = state.wordReveal[index];
+      box.classList.toggle("revealed", shown);
+      box.setAttribute("aria-pressed", String(shown));
+      box.setAttribute("aria-label", shown
+        ? displayGrapheme(grapheme.Grapheme) + (/_e$/i.test(grapheme.Grapheme) ? " split e" : "") + ", hide grapheme " + (index + 1)
+        : "Reveal grapheme " + (index + 1));
+    }
+    syncBox();
     box.addEventListener("click", () => {
       state.wordReveal[index] = !state.wordReveal[index];
-      box.classList.toggle("revealed", state.wordReveal[index]);
-      box.setAttribute(
-        "aria-label",
-        `${state.wordReveal[index] ? "Hide" : "Reveal"} grapheme ${index + 1}`
-      );
+      syncBox();
+      updateTools();
       applySplitReserveClasses();
       requestAnimationFrame(drawSplitDigraphs);
     });
@@ -821,13 +884,14 @@
     labelButton.className = "label-slot";
     labelButton.setAttribute("aria-label", `Show or hide sound label ${index + 1}`);
 
-    const placeholder = document.createElement("span");
-    placeholder.className = "label-placeholder";
-    labelButton.append(placeholder);
-
+    function syncLabel() {
+      labelButton.setAttribute("aria-pressed", String(state.labelReveal[index]));
+      renderLabelSlot(labelButton, grapheme.LabelURL, state.labelReveal[index]);
+    }
+    syncLabel();
     labelButton.addEventListener("click", () => {
       state.labelReveal[index] = !state.labelReveal[index];
-      renderLabelSlot(labelButton, grapheme.LabelURL, state.labelReveal[index]);
+      syncLabel();
     });
 
     const speaker = createSpeakerButton(grapheme.SoundURL, `Play sound ${index + 1}`);
@@ -847,6 +911,9 @@
       image.src = url;
       image.draggable = false;
       image.addEventListener("error", () => {
+        if (!button.isConnected || !button.contains(image)) return;
+        state.labelReveal[button.parentElement.dataset.index] = false;
+        button.setAttribute("aria-pressed", "false");
         button.innerHTML = "";
         const placeholder = document.createElement("span");
         placeholder.className = "label-placeholder";
@@ -873,16 +940,17 @@
 
     const item = state.current.words;
     const count = Math.max(1, item?.Graphemes?.length || 1);
-    const gap = Math.min(20, Math.max(10, shell.clientWidth * 0.012));
+    const gap = parseFloat(getComputedStyle(shell).columnGap);
     const splitReserveCount = Number(shell.dataset.splitReserveCount || 0);
     const splitReserve = Math.min(90, Math.max(62, window.innerWidth * 0.052));
     const horizontalPadding = 28;
     const reserved = splitReserveCount * splitReserve + horizontalPadding;
-    const available = Math.max(260, shell.clientWidth - reserved - gap * (count - 1));
+    const available = shell.parentElement.clientWidth - reserved - gap * (count - 1);
     const byWidth = available / count;
-    const byHeight = Math.max(72, (shell.clientHeight - 112) / 1.36);
-    const size = Math.floor(Math.max(72, Math.min(170, byWidth, byHeight)));
+    const byHeight = Math.max(46, (shell.clientHeight - 112) / 1.36);
+    const size = Math.floor(Math.max(46, Math.min(170, byWidth, byHeight)));
 
+    shell.style.minWidth = (count * size + reserved + gap * (count - 1)) + "px";
     shell.style.setProperty("--box-size", `${size}px`);
     shell.style.setProperty("--split-reserve", `${splitReserve}px`);
   }
@@ -977,6 +1045,20 @@
     });
   }
 
+  function fitSentence() {
+    const text = el.content.querySelector(".sentence-text");
+    if (!text || !text.textContent) return;
+    const face = text.parentElement;
+    text.style.fontSize = "";
+    let size = parseFloat(getComputedStyle(text).fontSize);
+    // Retain large print when possible and allow scrolling at the minimum.
+    while (size > 22 && face.scrollHeight > face.clientHeight + 1) {
+      size = Math.max(22, size - 2);
+      text.style.fontSize = size + "px";
+    }
+    face.scrollTop = state.visibleWords === Infinity ? 0 : face.scrollHeight;
+  }
+
   function renderSentence(item) {
     const view = document.createElement("div");
     view.className = "sentence-view";
@@ -995,6 +1077,7 @@
       image.addEventListener("error", () => {
         imageWrap.remove();
         view.classList.add("no-image");
+        if (view.isConnected) fitSentence();
       });
 
       imageWrap.append(image);
@@ -1016,7 +1099,7 @@
 
     const sentenceText = document.createElement("div");
     sentenceText.className = "sentence-text";
-    sentenceText.textContent = item.Sentence || "";
+    // updateTools fills only the visible portion of the sentence.
     shownFace.append(sentenceText);
 
     const hiddenFace = document.createElement("div");
@@ -1027,8 +1110,8 @@
     card.append(flipper);
 
     card.addEventListener("click", () => {
-      state.sentenceHidden = !state.sentenceHidden;
-      card.classList.toggle("hidden-sentence", state.sentenceHidden);
+      state.visibleWords = state.visibleWords === 0 ? Infinity : 0;
+      updateTools();
     });
 
     view.append(card);
@@ -1062,11 +1145,13 @@
     });
 
     audio.addEventListener("error", () => {
+      if (state.activeAudio !== audio) return;
       showToast("That audio file could not be loaded.");
-      if (state.activeAudio === audio) state.activeAudio = null;
+      state.activeAudio = null;
     });
 
     audio.play().catch(() => {
+      if (state.activeAudio !== audio) return;
       showToast("The browser blocked or could not play that audio.");
     });
   }
@@ -1080,9 +1165,12 @@
 
   function updateNavState() {
     const deck = state.decks[state.currentPanel];
+    updateTools();
+    el.nextButton.disabled = !deck?.sequence.length;
+    el.nextButton.setAttribute("aria-label", atEnd() ? "Start another review" : "Next item");
     el.backButton.disabled = !deck?.canBack;
     el.backButton.style.opacity = deck?.canBack ? "1" : ".35";
-    el.itemStatus.textContent = deck?.status || "";
+    el.itemStatus.textContent = (deck?.status || "") + (atEnd() ? " · Restart →" : "");
   }
 
   function renderEmptyState(panel) {
@@ -1140,14 +1228,17 @@
   }
 
   function openSettings() {
-    if (!state.settings) return;
+    if (!state.settings || failed.has(state.currentPanel)) return;
 
+    stopAudio();
     buildSettingsForm(state.currentPanel);
+    el.app.inert = true;
     el.settingsModal.hidden = false;
     setTimeout(() => el.closeSettingsButton.focus(), 0);
   }
 
   function closeSettings() {
+    el.app.inert = false;
     el.settingsModal.hidden = true;
     el.settingsButton.focus();
   }
@@ -1160,6 +1251,8 @@
     };
     el.settingsTitle.textContent = names[panel];
     el.settingsBody.innerHTML = "";
+    el.settingsBody.scrollTop = 0;
+    buildExtras(panel);
 
     el.settingsBody.append(
       buildLevelGroup(panel, state.settings[panel].levels)
@@ -1276,6 +1369,7 @@
 
     const input = document.createElement("input");
     input.type = "range";
+    label.htmlFor = input.id = setting;
     input.min = String(min);
     input.max = String(max);
     input.step = "1";
@@ -1362,13 +1456,20 @@
       return;
     }
 
-    state.settings[panel].levels = selectedLevels.sort((a,b) => a-b);
+    const draft = {
+      levels: selectedLevels.sort((a,b) => a-b),
+      limit: Number($("limit").value)
+    };
+    if (panel !== "sentences") {
+      draft.include = $("include").value.trim();
+      draft.exclude = $("exclude").value.trim();
+    }
 
     if (panel === "words") {
-      state.settings.words.minGraphemes = Number(
+      draft.minGraphemes = Number(
         el.settingsBody.querySelector('[data-setting="minGraphemes"]').value
       );
-      state.settings.words.maxGraphemes = Number(
+      draft.maxGraphemes = Number(
         el.settingsBody.querySelector('[data-setting="maxGraphemes"]').value
       );
     }
@@ -1383,24 +1484,206 @@
         return;
       }
 
-      state.settings.sentences.difficulties = selectedDifficulties.sort((a,b) => a-b);
+      draft.difficulties = selectedDifficulties.sort((a,b) => a-b);
     }
 
+    state.settings[panel] = draft;
+    const name = $("presetName").value.trim();
+    if (name) savePreset(panel, name, draft);
     persistSettings();
     rebuildDeck(panel);
     closeSettings();
     showNext(panel);
   }
 
-  function resetCurrentPanelSettings() {
-    const defaults = defaultSettings();
-    state.settings[state.currentPanel] = typeof structuredClone === "function"
-      ? structuredClone(defaults[state.currentPanel])
-      : JSON.parse(JSON.stringify(defaults[state.currentPanel]));
+  function previewSettings(draft) {
+    const panel = state.currentPanel;
+    const original = state.settings[panel];
+    state.settings[panel] = draft;
+    try { buildSettingsForm(panel); }
+    finally { state.settings[panel] = original; }
+  }
 
-    persistSettings();
-    buildSettingsForm(state.currentPanel);
-    showToast("This panel's settings were reset.");
+  function resetCurrentPanelSettings() {
+    previewSettings(defaultSettings()[state.currentPanel]);
+    showToast("Defaults ready. Save to apply.");
+  }
+
+  function atEnd() {
+    const panel = state.currentPanel;
+    const deck = state.decks[panel];
+    return Boolean(state.settings?.[panel].limit && deck?.sequence.length &&
+      deck.historyPosition === deck.sequence.length - 1);
+  }
+
+  function matches(parts, settings) {
+    const tokens = value => String(value || "").toLowerCase().split(/[,\s]+/).filter(Boolean);
+    const include = tokens(settings.include);
+    const exclude = tokens(settings.exclude);
+    const spellings = parts.map(part => part.toLowerCase());
+    return (!include.length || include.some(g => spellings.includes(g))) &&
+      !exclude.some(g => spellings.includes(g));
+  }
+
+  function readList(key) {
+    try {
+      const list = JSON.parse(storage.getItem(key));
+      return Array.isArray(list) ? list : [];
+    } catch { return []; }
+  }
+
+  const flagKey = CONFIG.storageKey + ".flags";
+  const flags = new Set(readList(flagKey));
+
+  function flagText() {
+    const item = state.current[state.currentPanel];
+    if (!item) return "";
+    if (state.currentPanel === "words") return item.WordID + " " + item.Word;
+    if (state.currentPanel === "sentences") return item.SentenceID + " " + item.Sentence;
+    return "Level " + item.level + " · " + item.grapheme + " · " + item.word;
+  }
+
+  function wireTools() {
+    $("full").hidden = !document.fullscreenEnabled;
+    $("full").onclick = async () => {
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await document.documentElement.requestFullscreen();
+      } catch { showToast("Fullscreen unavailable in this browser."); }
+    };
+    document.addEventListener("fullscreenchange", () => {
+      $("full").textContent = document.fullscreenElement ? "Exit full" : "Fullscreen";
+    });
+    $("flag").onclick = () => {
+      const ref = flagText();
+      if (flags.has(ref)) flags.delete(ref);
+      else flags.add(ref);
+      storage.setItem(flagKey, JSON.stringify([...flags]));
+      updateTools();
+    };
+    $("step").onclick = () => {
+      if ($("step").hidden) return;
+      if (state.currentPanel === "words") {
+        const next = el.content.querySelector(".sound-box:not(.revealed)");
+        next?.click();
+        next?.scrollIntoView({block: "nearest", inline: "center"});
+      } else {
+        state.visibleWords = Number.isFinite(state.visibleWords) ? state.visibleWords + 1 : 1;
+        updateTools();
+      }
+    };
+    $("all").onclick = () => {
+      if ($("all").hidden) return;
+      if (state.currentPanel === "words") {
+        const hide = state.wordReveal.every(Boolean);
+        el.content.querySelectorAll(hide ? ".sound-box" : ".sound-box:not(.revealed)")
+          .forEach(box => box.click());
+        el.content.querySelector(".box-track").scrollLeft = 0;
+      } else {
+        state.visibleWords = Number.isFinite(state.visibleWords) ? Infinity : 0;
+        updateTools();
+      }
+    };
+  }
+
+  function updateTools() {
+    const panel = state.currentPanel;
+    const item = state.current[panel];
+    $("flag").disabled = !item;
+    const flagged = flags.has(flagText());
+    $("flag").setAttribute("aria-pressed", String(flagged));
+    $("flag").textContent = flagged ? "Flagged" : "Flag";
+    $("step").hidden = $("all").hidden = !item || panel === "graphemes";
+    if ($("step").hidden) return;
+
+    let complete = state.wordReveal.every(Boolean);
+    if (panel === "sentences") {
+      const words = item.Sentence.trim().split(/\s+/);
+      if (state.visibleWords >= words.length) state.visibleWords = Infinity;
+      complete = state.visibleWords === Infinity;
+      const shown = complete ? item.Sentence : words.slice(0, state.visibleWords).join(" ");
+      const card = el.content.querySelector(".sentence-card");
+      card.classList.toggle("hidden-sentence", state.visibleWords === 0);
+      const text = card.querySelector(".sentence-text");
+      if (text.textContent !== shown) {
+        text.textContent = shown;
+        fitSentence();
+      }
+      card.setAttribute("aria-label", shown ? shown + " — hide sentence" : "Tap to reveal the sentence");
+    }
+    $("step").textContent = panel === "sentences" && complete ? "First word" : "Reveal next";
+    $("step").disabled = panel === "words" && complete;
+    $("all").textContent = complete ? "Hide all" : "Reveal all";
+  }
+
+  function presetKey(panel) {
+    return CONFIG.storageKey + ".presets." + panel;
+  }
+
+  function savePreset(panel, name, settings) {
+    const key = presetKey(panel);
+    const list = readList(key).filter(p => p.name !== name);
+    list.push({name, settings});
+    storage.setItem(key, JSON.stringify(list));
+  }
+
+  function buildExtras(panel) {
+    const settings = state.settings[panel];
+    const group = document.createElement("section");
+    group.className = "setting-group extras";
+    group.innerHTML = `
+      <label>Review length<select id="limit">
+        <option value="0">Unlimited</option>
+        <option>5</option><option>10</option><option>15</option><option>20</option>
+      </select></label>
+      <label>Load preset<select id="preset"><option value="">Current choices</option></select></label>
+      <label>Save as preset (optional)<input id="presetName" maxlength="48" placeholder="e.g. Week 1"></label>`;
+    if (panel !== "sentences") {
+      group.insertAdjacentHTML("beforeend", `
+        <label>Include any<input id="include" placeholder="sh, ch, a_e"></label>
+        <label>Exclude<input id="exclude" placeholder="th, oo"></label>
+        <p class="setting-help">Separate spellings with commas. Exclusions take priority.</p>`);
+      group.querySelector("#include").value = settings.include || "";
+      group.querySelector("#exclude").value = settings.exclude || "";
+    }
+    group.querySelector("#limit").value = String(settings.limit || 0);
+    const presets = readList(presetKey(panel));
+    const select = group.querySelector("#preset");
+    presets.forEach((entry, i) => select.add(new Option(entry.name, String(i))));
+    select.disabled = !presets.length;
+    select.onchange = () => {
+      if (select.value === "") return;
+      const entry = presets[Number(select.value)];
+      previewSettings(entry.settings);
+      $("preset").value = select.value;
+      $("preset").focus();
+    };
+    el.settingsBody.append(group);
+    if (flags.size) {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = "Flagged items (" + flags.size + ")";
+      const list = document.createElement("ul");
+      for (const ref of flags) {
+        const row = document.createElement("li");
+        row.textContent = ref;
+        const remove = document.createElement("button");
+        remove.className = "tiny-button";
+        remove.textContent = "Remove";
+        remove.onclick = () => {
+          flags.delete(ref);
+          storage.setItem(flagKey, JSON.stringify([...flags]));
+          row.remove();
+          summary.textContent = "Flagged items (" + flags.size + ")";
+          updateTools();
+          summary.focus();
+        };
+        row.append(" ", remove);
+        list.append(row);
+      }
+      details.append(summary, list);
+      el.settingsBody.append(details);
+    }
   }
 
   function showToast(message) {

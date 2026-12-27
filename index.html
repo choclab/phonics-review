@@ -22,19 +22,26 @@
     </aside>
 
     <main class="review-area">
+      <h1 class="sr-only">Mr Patton's Daily Review</h1>
       <nav class="tabs" aria-label="Review sections">
         <button class="tab tab-graphemes active" data-panel-target="graphemes" type="button">Graphemes</button>
         <button class="tab tab-words" data-panel-target="words" type="button">Words</button>
         <button class="tab tab-sentences" data-panel-target="sentences" type="button">Sentences</button>
       </nav>
 
-      <section id="reviewPanel" class="review-panel" aria-live="polite">
+      <section id="reviewPanel" class="review-panel">
+        <div class="tools">
+          <button id="step" hidden>Reveal next</button>
+          <button id="all" hidden>Reveal all</button>
+          <button id="flag" aria-pressed="false" disabled>Flag</button>
+          <button id="full" hidden>Fullscreen</button>
+        </div>
         <button id="settingsButton" class="icon-button settings-button" type="button" aria-label="Open settings">
           <img alt="" aria-hidden="true">
           <span class="fallback-icon" aria-hidden="true">⚙</span>
         </button>
 
-        <div id="panelContent" class="panel-content"></div>
+        <div id="panelContent" class="panel-content" aria-live="polite"></div>
 
         <div class="navigation">
           <button id="backButton" class="nav-button" type="button" aria-label="Previous item">
@@ -66,7 +73,7 @@
       <div id="settingsBody" class="settings-body"></div>
 
       <footer class="settings-footer">
-        <button id="resetSettingsButton" class="secondary-button" type="button">Reset this panel</button>
+        <button id="resetSettingsButton" class="secondary-button" type="button">Reset defaults</button>
         <button id="saveSettingsButton" class="primary-button" type="button">Save &amp; continue</button>
       </footer>
     </section>
